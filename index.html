@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Burger Hunt 🍔</title>
+  <style>
+    :root { --bg:#0b1020; --panel:#121a33; --txt:#e9ecff; --muted:#a9b0d6; }
+    html, body { height: 100%; margin: 0; background: radial-gradient(1200px 700px at 20% 10%, #1a2550 0%, var(--bg) 55%); color: var(--txt); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+    .wrap { height: 100%; display: grid; place-items: center; padding: 16px; }
+    .hud {
+      width: min(960px, 95vw);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .card {
+      background: color-mix(in srgb, var(--panel) 80%, black 20%);
+      border: 1px solid rgba(255,255,255,.10);
+      border-radius: 16px;
+      padding: 10px 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35);
+    }
+    .title { font-weight: 800; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .pill { display: inline-flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); white-space: nowrap; }
+    .pill b { color: var(--txt); }
+    button {
+      cursor: pointer;
+      border: 1px solid rgba(255,255,255,.14);
+      background: linear-gradient(135deg, rgba(124,92,255,.95), rgba(45,212,191,.85));
+      color: #081020;
+      font-weight: 800;
+      padding: 10px 14px;
+      border-radius: 14px;
+      box-shadow: 0 10px 20px rgba(0,0,0,.25);
+    }
+    button:active { transform: translateY(1px); }
+    canvas {
+      width: min(960px, 95vw);
+      height: min(560px, 70vh);
+      border-radius: 18px;
+      border: 1px solid rgba(255,255,255,.12);
+      background: rgba(7,10,20,.45);
+      box-shadow: 0 18px 45px rgba(0,0,0,.45);
+      outline: none;
+    }
+    .note { margin-top: 10px; color: var(--muted); font-size: 13px; width: min(960px, 95vw); }
+    .kbd { padding: 2px 6px; border: 1px solid rgba(255,255,255,.18); border-bottom-width: 2px; border-radius: 8px; background: rgba(255,255,255,.06); color: var(--txt); font-weight: 700; }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div class="card">
+        <div class="title">Burger Hunt 🍔 — Fang og spis!</div>
+        <div class="sub">
+          Styr med <span class="kbd">←</span><span class="kbd">↑</span><span class="kbd">→</span><span class="kbd">↓</span>.
+          <b>🍔 +10</b>, <b>🍟 +15</b>, <b>🥦 −20</b>. (SPACE = pause)
+        </div>
+      </div>
+      <div class="card pill">
+        <span>Score: <b id="score">0</b></span>
+        <span>Combo: <b id="combo">x1</b></span>
+        <span>Time: <b id="time">60</b>s</span>
+        <button id="restart">Restart</button>
+      </div>
+    </div>
+
+    <canvas id="game" width="960" height="560" tabindex="0"></canvas>
+
+    <div class="note">
+      Sørg for at disse filer ligger i samme mappe: <b>face.png</b>, <b>burger.png</b>, <b>pommes.png</b>, <b>broccoli.png</b>.
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const scoreEl = document.getElementById("score");
+  const comboEl = document.getElementById("combo");
+  const timeEl  = document.getElementById("time");
+  const restartBtn = document.getElementById("restart");
+
+  canvas.focus();
+
+  // Crisp canvas (retina)
+  function resizeForDPR() {
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight;
+    canvas.width  = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // draw in CSS pixels
+  }
+  requestAnimationFrame(resizeForDPR);
+  window.addEventListener("resize", () => requestAnimationFrame(resizeForDPR));
+
+  // Images
+  function loadImage(src) {
+    const img = new Image();
+    img.src = src;
+    return img;
+  }
+
+  const faceImg     = loadImage("face.png");
+  const burgerImg   = loadImage("burger.png");
+  const friesImg    = loadImage("pommes.png");
+  const broccoliImg = loadImage("broccoli.png");
+
+  const ready = { face:false, burger:false, fries:false, broccoli:false };
+  faceImg.onload     = () => ready.face = true;
+  burgerImg.onload   = () => ready.burger = true;
+  friesImg.onload    = () => ready.fries = true;
+  broccoliImg.onload = () => ready.broccoli = true;
+
+  // Input
+  const keys = new Set();
+  window.addEventListener("keydown", (e) => {
+    if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
+    keys.add(e.key);
+    if (e.key === " ") togglePause();
+  }, { passive:false });
+
+  window.addEventListener("keyup", (e) => keys.delete(e.key));
+
+  // World size in CSS pixels
+  const world = {
+    w: () => canvas.clientWidth,
+    h: () => canvas.clientHeight
+  };
+
+  // Player (større + hurtigere)
+  const player = {
+    x: 160, y: 220,
+    r: 52,          // 👈 større hoved
+    vx: 0, vy: 0,
+    speed: 980,     // 👈 hurtigere acceleration
+    maxSpeed: 520,  // 👈 højere topfart
+    friction: 0.92,
+    bump: 0
+  };
+
+  // Game state
+  let running = true;
+  let paused = false;
+  let lastT = performance.now();
+
+  let score = 0;
+  let combo = 1;
+  let comboTimer = 0;
+  let timeLeft = 60;
+
+  const foods = [];          // burgers + fries + broccoli
+  const particles = [];
+  const floatingTexts = [];
+
+  function rand(min, max) { return Math.random() * (max - min) + min; }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  function updateHUD() {
+    scoreEl.textContent = String(score);
+    comboEl.textContent = "x" + String(combo);
+    timeEl.textContent = String(Math.max(0, Math.ceil(timeLeft)));
+  }
+
+  function togglePause() {
+    paused = !paused;
+    if (!paused) lastT = performance.now();
+  }
+
+  // Spawn food
+  function spawnFood(type) {
+    const r = (type === "burger") ? 26 : (type === "fries") ? 24 : 22;
+
+    const x = rand(r + 10, world.w() - r - 10);
+    const y = rand(r + 10, world.h() - r - 10);
+
+    const base = (type === "broccoli") ? rand(110, 220) : rand(80, 180);
+    const ang = rand(0, Math.PI * 2);
+
+    foods.push({
+      type,
+      x, y, r,
+      vx: Math.cos(ang) * base,
+      vy: Math.sin(ang) * base,
+      wobble: rand(0, 9999)
+    });
+  }
+
+  function spawnInitial() {
+    foods.length = 0;
+    particles.length = 0;
+    floatingTexts.length = 0;
+
+    // start mix
+    for (let i=0;i<5;i++) spawnFood("burger");
+    for (let i=0;i<2;i++) spawnFood("fries");
+    for (let i=0;i<3;i++) spawnFood("broccoli");
+  }
+
+  function resetGame() {
+    score = 0;
+    combo = 1;
+    comboTimer = 0;
+    timeLeft = 60;
+
+    player.x = 160; player.y = 220;
+    player.vx = 0; player.vy = 0;
+    player.bump = 0;
+
+    running = true;
+    paused = false;
+    lastT = performance.now();
+
+    spawnInitial();
+    updateHUD();
+    canvas.focus();
+  }
+
+  // Visual FX
+  function popParticles(x, y, kind="good") {
+    const n = kind === "bad" ? 10 : 18;
+    for (let i=0;i<n;i++) {
+      const a = rand(0, Math.PI*2);
+      const sp = rand(80, 260);
+      particles.push({
+        x, y,
+        vx: Math.cos(a)*sp,
+        vy: Math.sin(a)*sp - rand(30, 140),
+        life: rand(0.35, 0.75),
+        kind
+      });
+    }
+  }
+
+  // Drawing
+  function drawGrid() {
+    const w = world.w(), h = world.h();
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    for (let x=0; x<w; x+=40) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke(); }
+    for (let y=0; y<h; y+=40) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke(); }
+    ctx.restore();
+  }
+
+  function drawFood(f) {
+    const img =
+      f.type === "burger"   ? burgerImg :
+      f.type === "fries"    ? friesImg  :
+                              broccoliImg;
+
+    // If an image hasn't loaded yet, draw a placeholder
+    const loaded =
+      (f.type === "burger" && ready.burger) ||
+      (f.type === "fries" && ready.fries) ||
+      (f.type === "broccoli" && ready.broccoli);
+
+    const bob = Math.sin((performance.now()/250) + f.wobble) * 2;
+
+    ctx.save();
+    // subtle shadow
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.ellipse(f.x, f.y + f.r + 8, f.r*0.85, f.r*0.32, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (loaded) {
+      ctx.drawImage(img, f.x - f.r, f.y - f.r + bob, f.r*2, f.r*2);
+    } else {
+      // placeholder circle
+      ctx.fillStyle = f.type === "broccoli" ? "rgba(80,200,120,0.9)" : "rgba(255,209,102,0.9)";
+      ctx.beginPath();
+      ctx.arc(f.x, f.y + bob, f.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+ function drawFace() {
+  const p = player;
+  if (!ready.face) return; // ingen fallback
+
+  ctx.save();
+  ctx.translate(p.x, p.y);
+
+  // lille wobble feedback (kan fjernes hvis du vil have HELT statisk)
+  const wob = Math.sin(performance.now()/60) * p.bump;
+  ctx.rotate(wob * 0.02);
+
+  const size = p.r * 2;
+
+  // ✅ Tegn bare PNG'en direkte (uden cirkel-clip, uden ramme)
+  ctx.drawImage(faceImg, -size/2, -size/2, size, size);
+
+  ctx.restore();
+}
+
+
+  function drawParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 520 * dt;
+      p.vx *= Math.pow(0.96, dt * 60);
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    ctx.save();
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.kind === "bad" ? "rgba(255,80,80,0.95)" : "rgba(255, 209, 102, 0.95)";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.kind === "bad" ? 3.2 : 3, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTexts(dt) {
+    for (let i = floatingTexts.length - 1; i >= 0; i--) {
+      const t = floatingTexts[i];
+      t.life -= dt;
+      t.y += t.vy * dt;
+      if (t.life <= 0) floatingTexts.splice(i, 1);
+    }
+
+    ctx.save();
+    ctx.font = "900 18px ui-sans-serif, system-ui";
+    for (const t of floatingTexts) {
+      ctx.globalAlpha = Math.max(0, t.life);
+      ctx.fillStyle = t.kind === "bad" ? "rgba(255,80,80,0.95)" : "rgba(45,212,191,0.95)";
+      ctx.fillText(t.text, t.x - 18, t.y);
+    }
+    ctx.restore();
+  }
+
+  function overlay(text) {
+    const w = world.w(), h = world.h();
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.font = "900 34px ui-sans-serif, system-ui";
+    const m = ctx.measureText(text);
+    ctx.fillText(text, (w - m.width)/2, h/2);
+    ctx.restore();
+  }
+
+  // Physics / logic
+  function step(dt) {
+    timeLeft -= dt;
+    if (timeLeft <= 0) { timeLeft = 0; running = false; }
+
+    // combo decay
+    if (comboTimer > 0) comboTimer -= dt;
+    if (comboTimer <= 0) combo = 1;
+
+    // input
+    let ax = 0, ay = 0;
+    if (keys.has("ArrowLeft"))  ax -= 1;
+    if (keys.has("ArrowRight")) ax += 1;
+    if (keys.has("ArrowUp"))    ay -= 1;
+    if (keys.has("ArrowDown"))  ay += 1;
+
+    const len = Math.hypot(ax, ay) || 1;
+    ax /= len; ay /= len;
+
+    player.vx += ax * player.speed * dt;
+    player.vy += ay * player.speed * dt;
+
+    // clamp speed
+    const sp = Math.hypot(player.vx, player.vy);
+    if (sp > player.maxSpeed) {
+      player.vx = (player.vx / sp) * player.maxSpeed;
+      player.vy = (player.vy / sp) * player.maxSpeed;
+    }
+
+    // friction
+    player.vx *= Math.pow(player.friction, dt * 60);
+    player.vy *= Math.pow(player.friction, dt * 60);
+
+    // move player
+    player.x += player.vx * dt;
+    player.y += player.vy * dt;
+
+    // walls
+    const w = world.w(), h = world.h(), r = player.r;
+    let hitWall = false;
+    if (player.x < r) { player.x = r; player.vx *= -0.65; hitWall = true; }
+    if (player.x > w - r) { player.x = w - r; player.vx *= -0.65; hitWall = true; }
+    if (player.y < r) { player.y = r; player.vy *= -0.65; hitWall = true; }
+    if (player.y > h - r) { player.y = h - r; player.vy *= -0.65; hitWall = true; }
+    if (hitWall) player.bump = Math.min(12, player.bump + 2);
+
+    // food movement
+    for (const f of foods) {
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+
+      if (f.x < f.r) { f.x = f.r; f.vx *= -1; }
+      if (f.x > w - f.r) { f.x = w - f.r; f.vx *= -1; }
+      if (f.y < f.r) { f.y = f.r; f.vy *= -1; }
+      if (f.y > h - f.r) { f.y = h - f.r; f.vy *= -1; }
+    }
+
+    // collisions
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const f = foods[i];
+      const d = Math.hypot(player.x - f.x, player.y - f.y);
+      if (d < player.r + f.r * 0.85) {
+        foods.splice(i, 1);
+
+        if (f.type === "broccoli") {
+          score = Math.max(0, score - 20);
+          combo = 1;
+          comboTimer = 0;
+
+          floatingTexts.push({ x: f.x, y: f.y, vy: -40, life: 1, text: "AD! 🤢", kind: "bad" });
+          popParticles(f.x, f.y, "bad");
+          player.bump = Math.min(18, player.bump + 5);
+        } else {
+          const base = (f.type === "fries") ? 15 : 10;
+          score += base * combo;
+
+          combo = Math.min(10, combo + 1);
+          comboTimer = 1.2;
+
+          floatingTexts.push({ x: f.x, y: f.y, vy: -40, life: 1, text: "NOM!", kind: "good" });
+          popParticles(f.x, f.y, "good");
+          player.bump = Math.min(22, player.bump + 7);
+        }
+
+        // keep population
+        if (foods.length < 12) {
+          // Weighted spawn
+          const r = Math.random();
+          if (r < 0.55) spawnFood("burger");
+          else if (r < 0.80) spawnFood("fries");
+          else spawnFood("broccoli");
+        }
+      }
+    }
+
+    // bump decay
+    player.bump *= Math.pow(0.90, dt * 60);
+
+    updateHUD();
+  }
+
+  function draw(dt) {
+    const w = world.w(), h = world.h();
+    ctx.clearRect(0, 0, w, h);
+
+    drawGrid();
+
+    for (const f of foods) drawFood(f);
+
+    drawParticles(dt);
+    drawTexts(dt);
+    drawFace();
+
+    // overlays
+    if (paused) overlay("PAUSE — tryk SPACE for at fortsætte");
+    if (!running) overlay("TID UDE! Klik Restart 🔁");
+
+    // Helpful warning if images missing
+    const missing = [];
+    if (!ready.face) missing.push("face.png");
+    if (!ready.burger) missing.push("burger.png");
+    if (!ready.fries) missing.push("pommes.png");
+    if (!ready.broccoli) missing.push("broccoli.png");
+
+    if (missing.length) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      ctx.fillRect(12, 12, Math.min(520, w-24), 52);
+      ctx.fillStyle = "rgba(255,255,255,0.92)";
+      ctx.font = "700 13px ui-sans-serif, system-ui";
+      ctx.fillText("Mangler/loader billeder: " + missing.join(", "), 20, 34);
+      ctx.restore();
+    }
+  }
+
+  function loop(t) {
+    const dt = Math.min(0.033, (t - lastT) / 1000);
+    lastT = t;
+
+    if (!paused && running) step(dt);
+    draw(dt);
+    requestAnimationFrame(loop);
+  }
+
+  restartBtn.addEventListener("click", resetGame);
+
+  // Start
+  resetGame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
